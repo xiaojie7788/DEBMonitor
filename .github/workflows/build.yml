@@ -1,6 +1,9 @@
 name: Build DEB Monitor IPA
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -35,10 +38,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          /usr/bin/codesign --verify --deep --strict Payload/DEBMonitor.app || true
           zip -qry DEBMonitor.ipa Payload
           unzip -l DEBMonitor.ipa
-          
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
