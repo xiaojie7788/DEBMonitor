@@ -28,10 +28,17 @@ jobs:
 
       - name: Package IPA
         run: |
+          APP="build/Build/Products/Release-iphoneos/DEBMonitor.app"
+          test -d "$APP"
+          test -f "$APP/DEBMonitor"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string DEBMonitor" "$APP/Info.plist" || /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable DEBMonitor" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist"
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/DEBMonitor.app Payload/
+          cp -R "$APP" Payload/
+          /usr/bin/codesign --verify --deep --strict Payload/DEBMonitor.app || true
           zip -qry DEBMonitor.ipa Payload
-
+          unzip -l DEBMonitor.ipa
+          
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
