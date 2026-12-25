@@ -18,12 +18,71 @@ jobs:
         run: |
           unzip DEBMonitor-source-v0.1.0.zip -d source
 
-      - name: Inspect save-current-version implementation
+      - name: Fix save-current-version feedback and state update
         run: |
-          echo "===== ContentView.swift ====="
-          cat source/DEBMonitor/DEBMonitor/ContentView.swift
-          echo "===== RepositoryStore.swift ====="
-          cat source/DEBMonitor/DEBMonitor/RepositoryStore.swift
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("source/DEBMonitor/DEBMonitor/RepositoryStore.swift")
+          s = p.read_text()
+          old = """    func updateCurrentVersion(id: UUID, version: String) {
+                  guard let index = repositories.firstIndex(where: { $0.id == id }) else { return }
+                  repositories[index].currentVersion = version
+                  save()
+              }"""
+          new = """    @discardableResult
+              func updateCurrentVersion(id: UUID, version: String) -> Bool {
+                  let cleanedVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
+                  guard !cleanedVersion.isEmpty,
+                        let index = repositories.firstIndex(where: { $0.id == id }) else { return false }
+                  var updatedRepository = repositories[index]
+                  updatedRepository.currentVersion = cleanedVersion
+                  repositories[index] = updatedRepository
+                  save()
+                  statusMessage = "当前版本已保存：\\(cleanedVersion)"
+                  return true
+              }"""
+          if old not in s:
+              raise SystemExit("RepositoryStore updateCurrentVersion block did not match")
+          p.write_text(s.replace(old, new, 1))
+
+          p = Path("source/DEBMonitor/DEBMonitor/ContentView.swift")
+          s = p.read_text()
+          old = """    @State private var downloadError: String?
+
+              private var item: TrackedRepository?"""
+          new = """    @State private var downloadError: String?
+              @State private var saveMessage: String?
+
+              private var item: TrackedRepository?"""
+          if old not in s:
+              raise SystemExit("RepositoryDetailView state block did not match")
+          s = s.replace(old, new, 1)
+
+          old = """                            Button("保存当前版本") {
+                                  store.updateCurrentVersion(id: repositoryID, version: version)
+                              }
+                              if let url = item.releaseURL {"""
+          new = """                            Button {
+                                  if store.updateCurrentVersion(id: repositoryID, version: version) {
+                                      saveMessage = "保存成功，当前版本已更新。"
+                                  } else {
+                                      saveMessage = "保存失败：版本号不能为空，或仓库已不存在。"
+                                  }
+                              } label: {
+                                  Label("保存当前版本", systemImage: "checkmark.circle")
+                              }
+                              if let saveMessage {
+                                  Text(saveMessage)
+                                      .font(.footnote)
+                                      .foregroundStyle(saveMessage.hasPrefix("保存成功") ? .green : .red)
+                              }
+                              if let url = item.releaseURL {"""
+          if old not in s:
+              raise SystemExit("Save button block did not match")
+          p.write_text(s.replace(old, new, 1))
+          PY
+          grep -n -A12 -B3 "updateCurrentVersion" source/DEBMonitor/DEBMonitor/RepositoryStore.swift
+          grep -n -A15 -B3 "保存当前版本" source/DEBMonitor/DEBMonitor/ContentView.swift
 
       - name: Build iOS app
         run: |
