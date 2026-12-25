@@ -18,6 +18,11 @@ jobs:
         run: |
           unzip DEBMonitor-source-v0.1.0.zip -d source
 
+      - name: Inspect save-current-version implementation
+        run: |
+          grep -R -n -C 12 '保存当前版本' source/DEBMonitor || true
+          grep -R -n -C 8 'currentVersion\|saveCurrent\|save.*Version' source/DEBMonitor --include='*.swift' || true
+
       - name: Build iOS app
         run: |
           xcodebuild \
