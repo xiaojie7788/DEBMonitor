@@ -9,7 +9,6 @@ on:
 jobs:
   build:
     runs-on: macos-15
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,71 +17,276 @@ jobs:
         run: |
           unzip DEBMonitor-source-v0.1.0.zip -d source
 
-      - name: Inspect Swift source
-        run: |
-          echo "===== MODELS ====="
-          cat source/DEBMonitor/DEBMonitor/Models.swift
-          echo "===== STORE ====="
-          cat source/DEBMonitor/DEBMonitor/RepositoryStore.swift
-          echo "===== CONTENT VIEW ====="
-          cat source/DEBMonitor/DEBMonitor/ContentView.swift
-          echo "===== GITHUB CLIENT ====="
-          cat source/DEBMonitor/DEBMonitor/GitHubClient.swift
-
-      - name: Patch save-current-version behavior
+      - name: Upgrade app features
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
           root = Path("source/DEBMonitor/DEBMonitor")
+
+          # Backward-compatible metadata: old saved entries decode as plugins.
+          p = root / "Models.swift"
+          s = p.read_text()
+          anchor = "    var currentVersion: String\n"
+          fields = """    var currentVersion: String
+              var itemType: String? = "plugin"
+              var note: String? = nil
+              var lastNotifiedVersion: String? = nil
+          """
+          if "var itemType: String?" not in s:
+              if anchor not in s: raise SystemExit("Models currentVersion anchor missing")
+              s = s.replace(anchor, fields, 1)
+              p.write_text(s)
+
           p = root / "RepositoryStore.swift"
           s = p.read_text()
+          if "import UserNotifications" not in s:
+              s = s.replace("import SwiftUI", "import SwiftUI\nimport UserNotifications", 1)
+
+          s = s.replace(
+              "func addRepository(urlString: String, currentVersion: String) throws {",
+              "func addRepository(urlString: String, currentVersion: String, itemType: String = \"plugin\", note: String = \"\") throws {",
+              1
+          )
+          s = s.replace(
+              "            currentVersion: currentVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? \"0\" : currentVersion\n",
+              "            currentVersion: currentVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? \"0\" : currentVersion,\n            itemType: itemType,\n            note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note\n",
+              1
+          )
+
+          # Replace the old manual version setter with explicit actions.
           pattern = r'func updateCurrentVersion\(id: UUID, version: String\)\s*\{.*?\n\s*\}'
-          replacement = '''@discardableResult
-              func updateCurrentVersion(id: UUID, version: String) -> Bool {
-                  let cleanedVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
-                  guard !cleanedVersion.isEmpty,
-                        let index = repositories.firstIndex(where: { $0.id == id }) else { return false }
-                  var updatedRepository = repositories[index]
-                  updatedRepository.currentVersion = cleanedVersion
-                  repositories[index] = updatedRepository
+          replacement = """func updateCurrentVersion(id: UUID, version: String) {
+              guard let index = repositories.firstIndex(where: { $0.id == id }) else { return }
+              var item = repositories[index]
+              item.currentVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
+              repositories[index] = item
+              save()
+          }
+
+              func markAsUpdated(id: UUID) -> Bool {
+                  guard let index = repositories.firstIndex(where: { $0.id == id }),
+                        let latest = repositories[index].latestVersion,
+                        !latest.isEmpty else { return false }
+                  var item = repositories[index]
+                  item.currentVersion = latest
+                  repositories[index] = item
                   save()
-                  statusMessage = "当前版本已保存：\\(cleanedVersion)"
+                  statusMessage = "已更新到最新版本：\\(latest)"
                   return true
-              }'''
+              }
+
+              func updateNote(id: UUID, note: String) {
+                  guard let index = repositories.firstIndex(where: { $0.id == id }) else { return }
+                  var item = repositories[index]
+                  item.note = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
+                  repositories[index] = item
+                  save()
+                  statusMessage = "备注已保存"
+              }"""
           s, count = re.subn(pattern, lambda _: replacement, s, count=1, flags=re.S)
-          if count != 1:
-              raise SystemExit("Could not locate updateCurrentVersion method")
+          if count != 1: raise SystemExit("Could not replace current-version method")
+
+          # Refresh with copy/reassign and notify only once per newly discovered version.
+          old = """            repositories[currentIndex].latestVersion = result.version
+                      repositories[currentIndex].releaseURL = result.url
+                      repositories[currentIndex].releaseNotes = result.notes
+                      repositories[currentIndex].debAssets = result.assets
+                      repositories[currentIndex].lastChecked = Date()
+                      save()"""
+          new = """            var updated = repositories[currentIndex]
+                      updated.latestVersion = result.version
+                      updated.releaseURL = result.url
+                      updated.releaseNotes = result.notes
+                      updated.debAssets = result.assets
+                      updated.lastChecked = Date()
+                      repositories[currentIndex] = updated
+                      save()
+                      if updated.hasUpdate && updated.lastNotifiedVersion != result.version {
+                          sendUpdateNotification(id: id, name: updated.note ?? updated.name, version: result.version)
+                      }"""
+          if old not in s: raise SystemExit("Could not locate refresh update block")
+          s = s.replace(old, new, 1)
+
+          notification_method = """
+              private func sendUpdateNotification(id: UUID, name: String, version: String) {
+                  let center = UNUserNotificationCenter.current()
+                  Task {
+                      do {
+                          let settings = await center.notificationSettings()
+                          var allowed = settings.authorizationStatus == .authorized ||
+                              settings.authorizationStatus == .provisional
+                          if settings.authorizationStatus == .notDetermined {
+                              allowed = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+                          }
+                          guard allowed else { return }
+                          let content = UNMutableNotificationContent()
+                          content.title = "发现新版本"
+                          content.body = "\\(name) 已发布新版本：\\(version)"
+                          content.sound = .default
+                          let request = UNNotificationRequest(
+                              identifier: "\\(id.uuidString)-\\(version)",
+                              content: content,
+                              trigger: nil
+                          )
+                          try await center.add(request)
+                          if let index = repositories.firstIndex(where: { $0.id == id }) {
+                              var item = repositories[index]
+                              item.lastNotifiedVersion = version
+                              repositories[index] = item
+                              save()
+                          }
+                      } catch {
+                          statusMessage = "更新通知发送失败：\\(error.localizedDescription)"
+                      }
+                  }
+              }
+
+          """
+          marker = "    func save() {"
+          if "private func sendUpdateNotification" not in s:
+              if marker not in s: raise SystemExit("Store save marker missing")
+              s = s.replace(marker, notification_method + marker, 1)
           p.write_text(s)
 
           p = root / "ContentView.swift"
           s = p.read_text()
-          if "@State private var saveMessage: String?" not in s:
-              s, count = re.subn(r'(^[ \t]*@State private var downloadError: String\?\s*$)',
-                                 r'\1\n    @State private var saveMessage: String?', s, count=1, flags=re.M)
-              if count != 1:
-                  raise SystemExit("Could not locate detail view state")
-          pattern = r'Button\("保存当前版本"\)\s*\{\s*store\.updateCurrentVersion\(id: repositoryID, version: version\)\s*\}'
-          replacement = '''Button {
-                                  if store.updateCurrentVersion(id: repositoryID, version: version) {
-                                      saveMessage = "保存成功，当前版本已更新。"
-                                  } else {
-                                      saveMessage = "保存失败：版本号不能为空，或仓库已不存在。"
+
+          # Add a software/plugins category selector and filter each page separately.
+          if "private enum MonitorCategory" not in s:
+              s = s.replace(
+                  "struct ContentView: View {",
+                  """private enum MonitorCategory: String {
+              case software = "software"
+              case plugin = "plugin"
+          }
+
+          struct ContentView: View {""",
+                  1
+              )
+          s = s.replace(
+              "    @State private var searchText = \"\"\n",
+              "    @State private var searchText = \"\"\n    @State private var selectedCategory: MonitorCategory = .plugin\n",
+              1
+          )
+          old_filter = """    private var filtered: [TrackedRepository] {
+                  guard !searchText.isEmpty else { return store.repositories }
+                  return store.repositories.filter { $0.fullName.localizedCaseInsensitiveContains(searchText) }
+              }"""
+          new_filter = """    private var filtered: [TrackedRepository] {
+                  let categoryItems = store.repositories.filter { ($0.itemType ?? "plugin") == selectedCategory.rawValue }
+                  guard !searchText.isEmpty else { return categoryItems }
+                  return categoryItems.filter {
+                      $0.fullName.localizedCaseInsensitiveContains(searchText) ||
+                      $0.name.localizedCaseInsensitiveContains(searchText) ||
+                      ($0.note ?? "").localizedCaseInsensitiveContains(searchText)
+                  }
+              }"""
+          if old_filter not in s: raise SystemExit("ContentView filter anchor missing")
+          s = s.replace(old_filter, new_filter, 1)
+
+          s = s.replace(
+              "            List {\n                Section {",
+              """            List {
+                  Section {
+                      Picker("分类", selection: $selectedCategory) {
+                          Text("软件").tag(MonitorCategory.software)
+                          Text("插件").tag(MonitorCategory.plugin)
+                      }
+                      .pickerStyle(.segmented)
+                  }
+                  Section {""",
+              1
+          )
+          s = s.replace(
+              'Text("点击右上角 + 添加 GitHub 插件仓库。")',
+              'Text("点击右上角 + 添加 GitHub 仓库。")',
+              1
+          )
+          s = s.replace(
+              '.searchable(text: $searchText, prompt: "搜索插件仓库")',
+              '.searchable(text: $searchText, prompt: "搜索名称、仓库或备注")',
+              1
+          )
+          s = s.replace(
+              'Button { showingAdd = true } label: { Image(systemName: "plus") }',
+              'Button { showingAdd = true } label: { Image(systemName: "plus") }',
+              1
+          )
+          s = s.replace(
+              '.sheet(isPresented: $showingAdd) { AddRepositoryView() }',
+              '.sheet(isPresented: $showingAdd) { AddRepositoryView(category: selectedCategory.rawValue) }',
+              1
+          )
+
+          # Show notes in list rows.
+          s = s.replace(
+              '                Text(item.fullName).font(.caption).foregroundStyle(.secondary)\n',
+              '                Text(item.fullName).font(.caption).foregroundStyle(.secondary)\n                if let note = item.note, !note.isEmpty { Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }\n',
+              1
+          )
+
+          # Add a note while adding an entry.
+          s = s.replace(
+              'struct AddRepositoryView: View {\n',
+              'struct AddRepositoryView: View {\n    let category: String\n',
+              1
+          )
+          s = s.replace(
+              '    @State private var version = "0"\n',
+              '    @State private var version = "0"\n    @State private var note = ""\n',
+              1
+          )
+          s = s.replace(
+              '                if let error { Section { Text(error).foregroundStyle(.red) } }',
+              '                Section("备注（可选）") { TextField("例如：广告拦截、文件管理", text: $note) }\n                if let error { Section { Text(error).foregroundStyle(.red) } }',
+              1
+          )
+          s = s.replace(
+              'try store.addRepository(urlString: url, currentVersion: version)',
+              'try store.addRepository(urlString: url, currentVersion: version, itemType: category, note: note)',
+              1
+          )
+
+          # Detail editor: editable note and one-tap latest-version matching.
+          s = s.replace(
+              '    @State private var downloadError: String?\n',
+              '    @State private var downloadError: String?\n    @State private var note = ""\n    @State private var noteMessage: String?\n',
+              1
+          )
+          s = s.replace(
+              '                        Section("版本信息") {',
+              '                        Section("备注") {\n                            TextField("给这个软件或插件写个中文备注", text: $note)\n                            Button("保存备注") { store.updateNote(id: repositoryID, note: note); noteMessage = "备注已保存" }\n                            if let noteMessage { Text(noteMessage).font(.caption).foregroundStyle(.secondary) }\n                        }\n                        Section("版本信息") {',
+              1
+          )
+          old_management = """                        Section("管理") {
+                                  TextField("更新当前版本", text: $version)
+                                  Button("保存当前版本") {
+                                      store.updateCurrentVersion(id: repositoryID, version: version)
                                   }
-                              } label: {
-                                  Label("保存当前版本", systemImage: "checkmark.circle")
-                              }
-                              if let saveMessage {
-                                  Text(saveMessage)
-                                      .font(.footnote)
-                                      .foregroundStyle(saveMessage.hasPrefix("保存成功") ? .green : .red)
-                              }'''
-          s, count = re.subn(pattern, lambda _: replacement, s, count=1, flags=re.S)
-          if count != 1:
-              raise SystemExit("Could not locate save button")
+                                  if let url = item.releaseURL {"""
+          new_management = """                        Section("管理") {
+                                  Button {
+                                      if store.markAsUpdated(id: repositoryID) {
+                                          version = item.latestVersion ?? version
+                                      }
+                                  } label: {
+                                      Label("标记为已更新（自动匹配最新版本）", systemImage: "checkmark.circle.fill")
+                                  }
+                                  .disabled(item.latestVersion == nil || !item.hasUpdate)
+                                  if let url = item.releaseURL {"""
+          if old_management not in s: raise SystemExit("Detail management section anchor missing")
+          s = s.replace(old_management, new_management, 1)
+          s = s.replace(
+              '.onAppear { version = item.currentVersion }',
+              '.onAppear { version = item.currentVersion; note = item.note ?? "" }',
+              1
+          )
           p.write_text(s)
-          print("Save action patched successfully")
+
+          print("Feature upgrade source patch completed")
+          PY
 
       - name: Build iOS app
         run: |
