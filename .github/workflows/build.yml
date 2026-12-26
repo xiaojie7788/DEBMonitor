@@ -89,7 +89,7 @@ jobs:
           if count != 1: raise SystemExit("Could not replace current-version method")
 
           # Refresh with copy/reassign and notify only once per newly discovered version.
-          refresh_pattern = r'            repositories\\[currentIndex\\]\\.latestVersion = result\\.version.*?            save\\(\\)'
+          refresh_pattern = r'            repositories\[currentIndex\]\.latestVersion = result\.version.*?            save\(\)'
           refresh_replacement = """            var updated = repositories[currentIndex]
                       updated.latestVersion = result.version
                       updated.releaseURL = result.url
@@ -255,7 +255,7 @@ jobs:
               '                        Section("备注") {\n                            TextField("给这个软件或插件写个中文备注", text: $note)\n                            Button("保存备注") { store.updateNote(id: repositoryID, note: note); noteMessage = "备注已保存" }\n                            if let noteMessage { Text(noteMessage).font(.caption).foregroundStyle(.secondary) }\n                        }\n                        Section("版本信息") {',
               1
           )
-          management_pattern = r'                        Section\\("管理"\\) \\{.*?                                  if let url = item\\.releaseURL \\{'
+          management_pattern = r'                        Section\("管理"\) \{.*?if let url = item\.releaseURL \{'
           management_replacement = """                        Section("管理") {
                                   Button {
                                       _ = store.markAsUpdated(id: repositoryID)
