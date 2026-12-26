@@ -18,18 +18,17 @@ jobs:
         run: |
           unzip DEBMonitor-source-v0.1.0.zip -d source
 
-      - name: Fix save-current-version feedback and state update
+      - name: Patch save-current-version behavior
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("source/DEBMonitor/DEBMonitor/RepositoryStore.swift")
+          import re
+
+          root = Path("source/DEBMonitor/DEBMonitor")
+          p = root / "RepositoryStore.swift"
           s = p.read_text()
-          old = """    func updateCurrentVersion(id: UUID, version: String) {
-                  guard let index = repositories.firstIndex(where: { $0.id == id }) else { return }
-                  repositories[index].currentVersion = version
-                  save()
-              }"""
-          new = """    @discardableResult
+          pattern = r'func updateCurrentVersion\(id: UUID, version: String\)\s*\{.*?\n\s*\}'
+          replacement = '''@discardableResult
               func updateCurrentVersion(id: UUID, version: String) -> Bool {
                   let cleanedVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
                   guard !cleanedVersion.isEmpty,
@@ -40,29 +39,21 @@ jobs:
                   save()
                   statusMessage = "当前版本已保存：\\(cleanedVersion)"
                   return true
-              }"""
-          if old not in s:
-              raise SystemExit("RepositoryStore updateCurrentVersion block did not match")
-          p.write_text(s.replace(old, new, 1))
+              }'''
+          s, count = re.subn(pattern, lambda _: replacement, s, count=1, flags=re.S)
+          if count != 1:
+              raise SystemExit("Could not locate updateCurrentVersion method")
+          p.write_text(s)
 
-          p = Path("source/DEBMonitor/DEBMonitor/ContentView.swift")
+          p = root / "ContentView.swift"
           s = p.read_text()
-          old = """    @State private var downloadError: String?
-
-              private var item: TrackedRepository?"""
-          new = """    @State private var downloadError: String?
-              @State private var saveMessage: String?
-
-              private var item: TrackedRepository?"""
-          if old not in s:
-              raise SystemExit("RepositoryDetailView state block did not match")
-          s = s.replace(old, new, 1)
-
-          old = """                            Button("保存当前版本") {
-                                  store.updateCurrentVersion(id: repositoryID, version: version)
-                              }
-                              if let url = item.releaseURL {"""
-          new = """                            Button {
+          if "@State private var saveMessage: String?" not in s:
+              s, count = re.subn(r'(^[ \t]*@State private var downloadError: String\?\s*$)',
+                                 r'\1\n    @State private var saveMessage: String?', s, count=1, flags=re.M)
+              if count != 1:
+                  raise SystemExit("Could not locate detail view state")
+          pattern = r'Button\("保存当前版本"\)\s*\{\s*store\.updateCurrentVersion\(id: repositoryID, version: version\)\s*\}'
+          replacement = '''Button {
                                   if store.updateCurrentVersion(id: repositoryID, version: version) {
                                       saveMessage = "保存成功，当前版本已更新。"
                                   } else {
@@ -75,14 +66,12 @@ jobs:
                                   Text(saveMessage)
                                       .font(.footnote)
                                       .foregroundStyle(saveMessage.hasPrefix("保存成功") ? .green : .red)
-                              }
-                              if let url = item.releaseURL {"""
-          if old not in s:
-              raise SystemExit("Save button block did not match")
-          p.write_text(s.replace(old, new, 1))
-          PY
-          grep -n -A12 -B3 "updateCurrentVersion" source/DEBMonitor/DEBMonitor/RepositoryStore.swift
-          grep -n -A15 -B3 "保存当前版本" source/DEBMonitor/DEBMonitor/ContentView.swift
+                              }'''
+          s, count = re.subn(pattern, lambda _: replacement, s, count=1, flags=re.S)
+          if count != 1:
+              raise SystemExit("Could not locate save button")
+          p.write_text(s)
+          print("Save action patched successfully")
 
       - name: Build iOS app
         run: |
@@ -101,7 +90,6 @@ jobs:
           test -d "$APP"
           test -f "$APP/DEBMonitor"
           /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string DEBMonitor" "$APP/Info.plist" || /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable DEBMonitor" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist"
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry DEBMonitor.ipa Payload
