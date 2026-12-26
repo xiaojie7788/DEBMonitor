@@ -18,6 +18,17 @@ jobs:
         run: |
           unzip DEBMonitor-source-v0.1.0.zip -d source
 
+      - name: Inspect Swift source
+        run: |
+          echo "===== MODELS ====="
+          cat source/DEBMonitor/DEBMonitor/Models.swift
+          echo "===== STORE ====="
+          cat source/DEBMonitor/DEBMonitor/RepositoryStore.swift
+          echo "===== CONTENT VIEW ====="
+          cat source/DEBMonitor/DEBMonitor/ContentView.swift
+          echo "===== GITHUB CLIENT ====="
+          cat source/DEBMonitor/DEBMonitor/GitHubClient.swift
+
       - name: Patch save-current-version behavior
         run: |
           python3 - <<'PY'
