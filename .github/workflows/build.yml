@@ -264,7 +264,7 @@ jobs:
           # Detail editor: editable note and one-tap latest-version matching.
           s = s.replace(
               '    @State private var downloadError: String?\n',
-              '    @State private var downloadError: String?\n    @State private var note = ""\n    @State private var noteMessage: String?\n',
+              '    @Environment(\\.openURL) private var openURL\n    @State private var downloadError: String?\n    @State private var note = ""\n    @State private var noteMessage: String?\n',
               1
           )
           s = s.replace(
