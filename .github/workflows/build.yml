@@ -147,6 +147,23 @@ jobs:
 
           p = root / "ContentView.swift"
           s = p.read_text()
+          # Open GitHub release links directly in Reynard via its documented URL scheme.
+          old_link = 'Link("打开 GitHub 发布页面", destination: url)'
+          new_link = """Button {
+                                      var components = URLComponents()
+                                      components.scheme = "reynard"
+                                      components.host = "open"
+                                      components.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+                                      if let reynardURL = components.url {
+                                          openURL(reynardURL)
+                                      }
+                                  } label: {
+                                      Label("用 Reynard 打开 GitHub 发布页面", systemImage: "safari")
+                                  }"""
+          if old_link in s:
+              s = s.replace(old_link, new_link, 1)
+          elif '用 Reynard 打开 GitHub 发布页面' not in s:
+              raise SystemExit("Could not locate GitHub release Link")
 
           # Add a software/plugins category selector and filter each page separately.
           if "private enum MonitorCategory" not in s:
